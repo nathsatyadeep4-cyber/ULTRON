@@ -107,8 +107,12 @@ jobs:
         env:
           PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
         run: |
-          gradle --project-dir "$PROJECT_DIR" \
-            assembleDebug --stacktrace
+          set +e
+          gradle --project-dir "$PROJECT_DIR" assembleDebug --console=plain > build.log 2>&1
+          STATUS=$?
+          echo "=========== ERRORS ==========="
+          grep -nE "^e: |What went wrong|Execution failed|FAILURE|error:" -A4 build.log | head -60
+          exit $STATUS
 
       - name: Verify APK
         env:
