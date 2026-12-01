@@ -1,27 +1,127 @@
-name: Build ULTRON APK
+name: Build ULTRON AI APK
+
 on:
-  workflow_dispatch:
   push:
     branches: [main, master]
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
+    name: Build ULTRON Debug APK
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Show repo files
-        run: ls -la && ls -la app
-      - uses: actions/setup-java@v5
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
-      - run: gradle assembleDebug --console=plain
-      - uses: actions/upload-artifact@v4
+          gradle-version: '8.9'
+
+      - name: Locate ULTRON Android Project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT=""
+
+          if [[ -f settings.gradle.kts && -f app/build.gradle.kts ]]; then
+            PROJECT="$GITHUB_WORKSPACE"
+
+          elif [[ -f ultron/settings.gradle.kts && -f ultron/app/build.gradle.kts ]]; then
+            PROJECT="$GITHUB_WORKSPACE/ultron"
+
+          else
+            ZIP=""
+
+            for candidate in \
+              ULTRON_AI_WITH_LOGO.zip \
+              ULTRON_AI_COMPLETE_SOURCE.zip \
+              ULTRON_batch1.zip; do
+
+              if [[ -f "$candidate" ]]; then
+                ZIP="$candidate"
+                break
+              fi
+            done
+
+            if [[ -z "$ZIP" ]]; then
+              while IFS= read -r -d '' file; do
+                if unzip -Z1 "$file" | grep -qE '(^|/)settings.gradle.kts$' &&
+                   unzip -Z1 "$file" | grep -qE '(^|/)app/build.gradle.kts$'; then
+                  ZIP="$file"
+                  break
+                fi
+              done < <(find . -maxdepth 3 -type f -iname '*.zip' -print0)
+            fi
+
+            if [[ -z "$ZIP" ]]; then
+              echo "ULTRON source ZIP or project folder not found!"
+              exit 1
+            fi
+
+            DEST="$GITHUB_WORKSPACE/.ultron-build-source"
+            mkdir -p "$DEST"
+            unzip -q "$ZIP" -d "$DEST"
+
+            SETTINGS=$(find "$DEST" -type f \
+              -name settings.gradle.kts -print -quit)
+
+            if [[ -z "$SETTINGS" ]]; then
+              echo "Gradle settings file missing!"
+              exit 1
+            fi
+
+            PROJECT="${SETTINGS%/settings.gradle.kts}"
+          fi
+
+          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$PROJECT/app/build.gradle.kts"
+
+          echo "project_dir=$(realpath --relative-to="$GITHUB_WORKSPACE" "$PROJECT")" >> "$GITHUB_OUTPUT"
+
+          echo "ULTRON project found: $PROJECT"
+
+      - name: Verify ULTRON Logo
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          test -f "$PROJECT_DIR/app/src/main/res/drawable/ic_ultron.xml"
+          grep -q '@drawable/ic_ultron' \
+            "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          echo "ULTRON launcher logo verified!"
+
+      - name: Build ULTRON APK
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          gradle --project-dir "$PROJECT_DIR" \
+            assembleDebug --stacktrace
+
+      - name: Verify APK
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          echo "ULTRON APK successfully generated!"
+
+      - name: Upload ULTRON APK
+        uses: actions/upload-artifact@v4
         with:
           name: ULTRON-AI-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
